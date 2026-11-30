@@ -745,6 +745,25 @@ void GCS_MAVLINK::send_mission_current(const class AP_Mission &mission, uint16_t
             name,
             int32_t(mission.mission_id()));
     }
+
+    // MarblePlane: how many times each DO_JUMP reached so far has been run,
+    // as JMP<index>, so a ground station can count the loops still to fly. A
+    // finished loop reads 0 again, as its counter is zeroed unless MIS_OPTIONS
+    // keeps it
+    uint16_t jump_index;
+    int16_t times_run;
+    for (uint8_t slot = 0; mission.jump_times_run(slot, jump_index, times_run); slot++) {
+        if (!HAVE_PAYLOAD_SPACE(chan, NAMED_VALUE_INT)) {
+            break;
+        }
+        char name[MAVLINK_MSG_NAMED_VALUE_INT_FIELD_NAME_LEN] {};
+        hal.util->snprintf(name, sizeof(name), "JMP%u", unsigned(jump_index));
+        mavlink_msg_named_value_int_send(
+            chan,
+            AP_HAL::millis(),
+            name,
+            times_run);
+    }
 }
 
 #if AP_MAVLINK_MISSION_SET_CURRENT_ENABLED

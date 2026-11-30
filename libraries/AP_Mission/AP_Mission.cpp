@@ -3105,6 +3105,22 @@ uint32_t AP_Mission::mission_id() const
 }
 
 /*
+  the DO_JUMP tracked in a slot: jumps take the first free slot as they are
+  reached and slots are only cleared together, so the tracked ones are the
+  slots before the first free one
+ */
+bool AP_Mission::jump_times_run(uint8_t slot, uint16_t &index, int16_t &times_run) const
+{
+    if (slot >= AP_MISSION_MAX_NUM_DO_JUMP_COMMANDS ||
+        _jump_tracking[slot].index == AP_MISSION_CMD_INDEX_NONE) {
+        return false;
+    }
+    index = _jump_tracking[slot].index;
+    times_run = _jump_tracking[slot].num_times_run;
+    return true;
+}
+
+/*
   see if the mission contains a particular item
  */
 bool AP_Mission::contains_item(MAV_CMD command) const

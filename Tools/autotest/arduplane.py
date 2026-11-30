@@ -6236,6 +6236,47 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("MIS_ID changed when arming moved home")
         self.disarm_vehicle()
 
+    def JumpCounts(self):
+        '''test JMP<index>, sent with MISSION_CURRENT, counts each DO_JUMP's runs'''
+        self.set_message_rate_hz('MISSION_CURRENT', 4)
+        alt = 100
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 0, alt),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 400, alt),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP,
+                p1=2,  # back to the first waypoint
+                p2=2,  # twice
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 400, alt),
+        ])
+
+        def times_run():
+            self.drain_mav()
+            return self.assert_receive_message(
+                'NAMED_VALUE_INT',
+                condition="NAMED_VALUE_INT.name=='JMP4'",
+                timeout=10,
+            ).value
+
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(3, timeout=120)
+        self.wait_current_waypoint(2, timeout=120)
+        if times_run() != 1:
+            raise NotAchievedException("JMP4 did not count the first loop")
+        self.wait_current_waypoint(3, timeout=120)
+        self.wait_current_waypoint(2, timeout=120)
+        if times_run() != 2:
+            raise NotAchievedException("JMP4 did not count the second loop")
+        self.wait_current_waypoint(5, timeout=240)
+        # a finished loop's counter is zeroed unless MIS_OPTIONS keeps it
+        if times_run() != 0:
+            raise NotAchievedException("JMP4 was not zeroed once its loops were flown")
+        self.fly_home_land_and_disarm(240)
+
     def MidAirDisarmDisallowed(self):
         '''Ensure mid-air disarm is not possible'''
         self.takeoff(50)
@@ -8724,6 +8765,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.LoiterTimeReupload,
             self.LoiterTimeRadius,
             self.MissionId,
+            self.JumpCounts,
         ]
 
     def disabled_tests(self):
