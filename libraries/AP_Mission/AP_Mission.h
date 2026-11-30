@@ -700,6 +700,11 @@ public:
     // held without reading it back. Worked out again only after a change
     uint32_t mission_id(void) const;
 
+    // MarblePlane: the DO_JUMPs reached so far, one per slot from 0, each by
+    // its index in the mission and the number of times it has been run, so a
+    // ground station can tell how many loops are left. False past the last
+    bool jump_times_run(uint8_t slot, uint16_t &index, int16_t &times_run) const;
+
     // find the nearest landing sequence starting point (DO_LAND_START) and
     // return its index.  Returns 0 if no appropriate DO_LAND_START point can
     // be found.
