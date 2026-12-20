@@ -1058,9 +1058,9 @@ bool Plane::do_change_speed(const AP_Mission::Mission_Command& cmd)
     const SPEED_TYPE speedtype = (SPEED_TYPE)cmd.content.speed.speed_type;
     float speed_target_ms = cmd.content.speed.target_ms;
 
-    // a delta changes the current speed target in place of target_ms
+    // with target_ms -1 (no change), a delta changes the current speed target
     const float delta_ms = cmd.content.speed.delta_cms * 0.01;
-    if (!is_zero(delta_ms)) {
+    if (!is_zero(delta_ms) && is_equal(speed_target_ms, -1.0f)) {
         switch (speedtype) {
         case SPEED_TYPE_AIRSPEED: {
             const float current_ms = new_airspeed_cm > 0 ? new_airspeed_cm * 0.01 : aparm.airspeed_cruise.get();
