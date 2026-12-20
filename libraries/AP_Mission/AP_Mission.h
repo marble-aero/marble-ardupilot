@@ -92,6 +92,7 @@ public:
         uint8_t speed_type;     // 0=airspeed, 1=ground speed
         float target_ms;        // target speed in m/s, -1 means no change
         float throttle_pct;     // throttle as a percentage (i.e. 1 ~ 100), 0 means no change
+        int16_t delta_cms;      // Plane: change to the current speed in cm/s, used in place of target_ms when not 0
     };
 
     // set relay command structure

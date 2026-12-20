@@ -1266,6 +1266,13 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.content.speed.speed_type = packet.param1;   // 0 = airspeed, 1 = ground speed
         cmd.content.speed.target_ms = packet.param2;    // target speed in m/s
         cmd.content.speed.throttle_pct = packet.param3; // throttle as a percentage from 1 ~ 100%
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+        // param4 is a change to the current speed in m/s, stored in cm/s
+        if (fabsf(packet.param4) > INT16_MAX * 0.01) {
+            return MAV_MISSION_INVALID_PARAM4;
+        }
+        cmd.content.speed.delta_cms = lroundf(packet.param4 * 100);
+#endif
         break;
 
     case MAV_CMD_DO_SET_HOME:
@@ -1795,6 +1802,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param1 = cmd.content.speed.speed_type;   // 0 = airspeed, 1 = ground speed
         packet.param2 = cmd.content.speed.target_ms;    // speed in m/s
         packet.param3 = cmd.content.speed.throttle_pct; // throttle as a percentage from 1 ~ 100%
+        packet.param4 = cmd.content.speed.delta_cms * 0.01; // change to the current speed in m/s (plane only)
         break;
 
     case MAV_CMD_DO_SET_HOME:                           // MAV ID: 179
