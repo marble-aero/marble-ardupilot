@@ -6207,8 +6207,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 timeout=10,
             ).value
 
+        # home moves with the position while disarmed, so place every
+        # upload from the same point or the same mission can differ
+        origin = self.home_position_as_mav_location()
+
         def upload(north):
-            self.upload_simple_relhome_mission([
+            self.upload_simple_relloc_mission(origin, [
                 (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
                 (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, north, 0, 100),
                 (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, north, 500, 100),
