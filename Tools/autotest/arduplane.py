@@ -6277,6 +6277,59 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("JMP4 was not zeroed once its loops were flown")
         self.fly_home_land_and_disarm(240)
 
+    def DO_CHANGE_SPEED_delta(self):
+        '''test a DO_CHANGE_SPEED param4 changes the current airspeed target by that amount'''
+        self.set_parameters({
+            "AIRSPEED_CRUISE": 18,
+            "AIRSPEED_MIN": 12,
+            "AIRSPEED_MAX": 24,
+        })
+        alt = 100
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                p1=0,   # airspeed
+                p2=-1,  # ignored with a delta
+                p4=3,   # +3m/s each pass
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 0, alt),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 400, alt),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP,
+                p1=2,  # back to the DO_CHANGE_SPEED
+                p2=2,  # twice
+            ),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                p1=0,   # airspeed
+                p2=-1,
+                p4=-5,  # -5m/s
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 400, alt),
+        ])
+
+        self.progress("Checking param4 survives a download")
+        downloaded = self.download_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        for (seq, want) in (2, 3), (6, -5):
+            if abs(downloaded[seq].param4 - want) > 0.001:
+                raise NotAchievedException("Item %u param4 is %f, want %f" % (seq, downloaded[seq].param4, want))
+
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        # 18+3, +3, +3 held at AIRSPEED_MAX, then -5
+        self.wait_current_waypoint(7, timeout=360)
+        self.wait_airspeed(17, 21, minimum_duration=5, timeout=60)
+        got = [m.text for m in self.context_collection('STATUSTEXT') if m.text.startswith("Set airspeed")]
+        want = ["Set airspeed %u m/s" % s for s in (21, 24, 24, 19)]
+        if got != want:
+            raise NotAchievedException("Airspeed changes were %s, want %s" % (str(got), str(want)))
+        self.context_pop()
+        self.fly_home_land_and_disarm(240)
+
     def MidAirDisarmDisallowed(self):
         '''Ensure mid-air disarm is not possible'''
         self.takeoff(50)
@@ -8766,6 +8819,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.LoiterTimeRadius,
             self.MissionId,
             self.JumpCounts,
+            self.DO_CHANGE_SPEED_delta,
         ]
 
     def disabled_tests(self):
