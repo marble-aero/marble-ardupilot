@@ -1055,9 +1055,29 @@ void Plane::do_loiter_at_location()
 
 bool Plane::do_change_speed(const AP_Mission::Mission_Command& cmd)
 {
+    const SPEED_TYPE speedtype = (SPEED_TYPE)cmd.content.speed.speed_type;
+    float speed_target_ms = cmd.content.speed.target_ms;
+
+    // with target_ms -1 (no change), a delta changes the current speed target
+    const float delta_ms = cmd.content.speed.delta_cms * 0.01;
+    if (!is_zero(delta_ms) && is_equal(speed_target_ms, -1.0f)) {
+        switch (speedtype) {
+        case SPEED_TYPE_AIRSPEED: {
+            const float current_ms = new_airspeed_cm > 0 ? new_airspeed_cm * 0.01 : aparm.airspeed_cruise.get();
+            speed_target_ms = constrain_float(current_ms + delta_ms, aparm.airspeed_min.get(), aparm.airspeed_max.get());
+            break;
+        }
+        case SPEED_TYPE_GROUNDSPEED:
+            speed_target_ms = MAX(aparm.min_groundspeed.get() + delta_ms, 0.0f);
+            break;
+        default:
+            break;
+        }
+    }
+
     return do_change_speed(
-        (SPEED_TYPE)cmd.content.speed.speed_type,
-        cmd.content.speed.target_ms,
+        speedtype,
+        speed_target_ms,
          cmd.content.speed.throttle_pct
         );
 }
