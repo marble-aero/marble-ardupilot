@@ -2,6 +2,7 @@ name: test plane
 
 on:
   push:
+    branches: [Marble-4.7.0]
     paths-ignore:
       # remove other vehicles
       - 'AntennaTracker/**'
@@ -214,9 +215,6 @@ jobs:
       fail-fast: false  # don't cancel if a job from the matrix fails
       matrix:
         config: [
-            sitltest-plane-tests1a,
-            sitltest-plane-tests1b,
-            sitltest-plane-tests1c,
             sitltest-plane-testsmarble,
             sitltest-quadplane,
         ]

@@ -6158,6 +6158,300 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("Expected about 90s in loiter, got %.0fs" % seconds)
         self.fly_home_land_and_disarm(240)
 
+    def LoiterTimeRadius(self):
+        '''test LOITER_TIME flies the radius in param3, which is stored with its time'''
+        time_cmd = mavutil.mavlink.MAV_CMD_NAV_LOITER_TIME
+        loc = self.home_relative_loc_ne(800, 0)
+
+        # a time with a radius is stored in 10s steps above 255s, up to 2550s
+        try:
+            self.upload_loiter_reupload_mission(time_cmd, loc, 3000, p3=250)
+        except NotAchievedException as e:
+            if "MAV_MISSION_INVALID_PARAM1" not in str(e):
+                raise
+        else:
+            raise NotAchievedException("A radius with a time over 2550s should be refused")
+
+        for (seconds, radius) in [(600, 250), (60, -1000), (40, 0)]:
+            self.upload_loiter_reupload_mission(time_cmd, loc, seconds, p3=radius)
+            item = self.download_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)[2]
+            want_radius = radius if abs(radius) > 1 else 1
+            if item.param1 != seconds or item.param3 != want_radius:
+                raise NotAchievedException("Expected %us at %dm, got %us at %dm" %
+                                           (seconds, want_radius, item.param1, item.param3))
+
+        self.upload_loiter_reupload_mission(time_cmd, loc, 300, p3=250)
+        self.context_collect('STATUSTEXT')
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+
+        self.wait_current_waypoint(2, timeout=300)
+        self.wait_circling_point_with_radius(loc, 250, epsilon=30, timeout=240)
+        self.upload_loiter_reupload_mission(time_cmd, loc, 300, p3=120)
+        self.wait_statustext("Loiter radius updated to 120m", check_context=True)
+        self.wait_circling_point_with_radius(loc, 120, epsilon=20, timeout=240)
+        self.assert_current_waypoint(2)
+        self.wait_current_waypoint(3, timeout=600)
+        self.fly_home_land_and_disarm(240)
+
+    def MissionId(self):
+        '''test MIS_ID, sent with MISSION_CURRENT, names the mission held but not home'''
+        self.set_message_rate_hz('MISSION_CURRENT', 4)
+
+        def mission_id():
+            self.drain_mav()
+            return self.assert_receive_message(
+                'NAMED_VALUE_INT',
+                condition="NAMED_VALUE_INT.name=='MIS_ID'",
+                timeout=10,
+            ).value
+
+        # home moves with the position while disarmed, so place every
+        # upload from the same point or the same mission can differ
+        origin = self.home_position_as_mav_location()
+
+        def upload(north):
+            self.upload_simple_relloc_mission(origin, [
+                (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+                (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, north, 0, 100),
+                (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, north, 500, 100),
+            ])
+
+        self.clear_mission(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        empty = mission_id()
+        upload(800)
+        first = mission_id()
+        if first == empty:
+            raise NotAchievedException("MIS_ID did not change with a new mission")
+        if mission_id() != first:
+            raise NotAchievedException("MIS_ID changed with no new mission")
+        upload(900)
+        moved = mission_id()
+        if moved == first:
+            raise NotAchievedException("MIS_ID did not change when a waypoint moved")
+        upload(800)
+        if mission_id() != first:
+            raise NotAchievedException("The same mission uploaded again got another MIS_ID")
+
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        if mission_id() != first:
+            raise NotAchievedException("MIS_ID changed when arming moved home")
+        self.disarm_vehicle()
+
+    def JumpCounts(self):
+        '''test JMP<index>, sent with MISSION_CURRENT, counts each DO_JUMP's runs'''
+        self.set_message_rate_hz('MISSION_CURRENT', 4)
+        alt = 100
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 0, alt),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 400, alt),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP,
+                p1=2,  # back to the first waypoint
+                p2=2,  # twice
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 400, alt),
+        ])
+
+        def times_run():
+            self.drain_mav()
+            return self.assert_receive_message(
+                'NAMED_VALUE_INT',
+                condition="NAMED_VALUE_INT.name=='JMP4'",
+                timeout=10,
+            ).value
+
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(3, timeout=120)
+        self.wait_current_waypoint(2, timeout=120)
+        if times_run() != 1:
+            raise NotAchievedException("JMP4 did not count the first loop")
+        self.wait_current_waypoint(3, timeout=120)
+        self.wait_current_waypoint(2, timeout=120)
+        if times_run() != 2:
+            raise NotAchievedException("JMP4 did not count the second loop")
+        self.wait_current_waypoint(5, timeout=240)
+        # a finished loop's counter is zeroed unless MIS_OPTIONS keeps it
+        if times_run() != 0:
+            raise NotAchievedException("JMP4 was not zeroed once its loops were flown")
+        self.fly_home_land_and_disarm(240)
+
+    def DO_CHANGE_SPEED_delta(self):
+        '''test a DO_CHANGE_SPEED param4 changes the current airspeed target by that amount when param2 is -1'''
+        self.set_parameters({
+            "AIRSPEED_CRUISE": 18,
+            "AIRSPEED_MIN": 12,
+            "AIRSPEED_MAX": 24,
+        })
+        alt = 100
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                p1=0,   # airspeed
+                p2=-1,  # no change, so the delta applies
+                p4=3,   # +3m/s each pass
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 0, alt),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 400, 400, alt),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP,
+                p1=2,  # back to the DO_CHANGE_SPEED
+                p2=2,  # twice
+            ),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                p1=0,   # airspeed
+                p2=-1,
+                p4=-5,  # -5m/s
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 400, alt),
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                p1=0,   # airspeed
+                p2=16,  # a speed wins over the delta
+                p4=3,
+            ),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 0, alt),
+        ])
+
+        self.progress("Checking param4 survives a download")
+        downloaded = self.download_using_mission_protocol(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
+        for (seq, want) in (2, 3), (6, -5), (8, 3):
+            if abs(downloaded[seq].param4 - want) > 0.001:
+                raise NotAchievedException("Item %u param4 is %f, want %f" % (seq, downloaded[seq].param4, want))
+
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        # 18+3, +3, +3 held at AIRSPEED_MAX, then -5, then set to 16
+        self.wait_current_waypoint(7, timeout=360)
+        self.wait_airspeed(17, 21, minimum_duration=5, timeout=60)
+        self.wait_current_waypoint(9, timeout=120)
+        self.wait_airspeed(14, 18, minimum_duration=5, timeout=60)
+        got = [m.text for m in self.context_collection('STATUSTEXT') if m.text.startswith("Set airspeed")]
+        want = ["Set airspeed %u m/s" % s for s in (21, 24, 24, 19, 16)]
+        if got != want:
+            raise NotAchievedException("Airspeed changes were %s, want %s" % (str(got), str(want)))
+        self.context_pop()
+        self.fly_home_land_and_disarm(240)
+
+    def ReturnPathContinue(self):
+        '''test RTL on a threshold return path continues forward instead of jumping backwards'''
+        cmd_return_path_start = 188  # MAV_CMD_DO_RETURN_PATH_START
+        self.set_parameters({
+            "RTL_AUTOLAND": 4,
+        })
+        alt = 100
+        # Part 1: main mission jumps over DO_RETURN_PATH_START onto a shared
+        # approach tail via DO_JUMP_TAG. An RTL on that tail must continue
+        # forward instead of jumping backwards to Return 1 start.
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),         # 1
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 300, 0, alt),     # 2
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 3
+            self.create_MISSION_ITEM_INT(
+                cmd_return_path_start,
+                p1=2,
+            ),                                                        # 4
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 600, 600, alt),   # 5 (Return 1 start)
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 6
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_JUMP_TAG,
+                p1=99,
+            ),                                                        # 7
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 500, alt),     # 8 (shared approach 1)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, -400, 500, alt),  # 9 (shared approach 2)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, -400, 0, alt),    # 10 (shared approach 3)
+        ])
+
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+
+        self.wait_current_waypoint(9, timeout=240)
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_cmd_do_set_mode('RTL')
+        self.wait_statustext("Return path active: continuing WP9", timeout=30, check_context=True)
+        self.wait_mode('AUTO', timeout=30)
+        self.assert_current_waypoint(9)
+        self.context_pop()
+
+        # Part 2: from the main mission, first RTL enters Return 1 (WP 6);
+        # once on WP 7 (past Return 2's threshold WP 3), a second RTL must
+        # keep flying WP 7 rather than restarting Return 1 or switching to Return 2.
+        self.change_mode('GUIDED')
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),         # 1
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 300, 0, alt),     # 2
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 900, 0, alt),     # 3
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 4
+            self.create_MISSION_ITEM_INT(
+                cmd_return_path_start,
+                p1=2,
+            ),                                                        # 5 (Return 1 marker)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 500, 500, alt),   # 6 (Return 1 start)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 800, alt),     # 7 (Return 1 second WP)
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 8
+            self.create_MISSION_ITEM_INT(
+                cmd_return_path_start,
+                p1=3,
+            ),                                                        # 9 (Return 2 marker)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 500, -500, alt),  # 10 (Return 2 start)
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_JUMP_TAG,
+                p1=99,
+            ),                                                        # 11
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 0, alt),       # 12 (shared approach)
+        ])
+
+        self.set_current_waypoint(2)
+        self.change_mode('AUTO')
+        self.wait_current_waypoint(2, timeout=30)
+
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_cmd_do_set_mode('RTL')
+        self.wait_statustext("Return path started: WP6 (forced, threshold WP2)", timeout=30, check_context=True)
+        self.wait_mode('AUTO', timeout=30)
+        self.assert_current_waypoint(6)
+        self.context_pop()
+
+        self.wait_current_waypoint(7, timeout=180)
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_cmd_do_set_mode('RTL')
+        self.wait_statustext("Return path active: continuing WP7", timeout=30, check_context=True)
+        self.wait_mode('AUTO', timeout=30)
+        self.assert_current_waypoint(7)
+        self.context_pop()
+
+        self.fly_home_land_and_disarm(240)
+
     def MidAirDisarmDisallowed(self):
         '''Ensure mid-air disarm is not possible'''
         self.takeoff(50)
@@ -8644,6 +8938,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.LoiterTurnsReuploadRadiusTangentialEntry,
             self.LoiterTurnsReuploadRadiusReverse,
             self.LoiterTimeReupload,
+            self.LoiterTimeRadius,
+            self.MissionId,
+            self.JumpCounts,
+            self.DO_CHANGE_SPEED_delta,
+            self.ReturnPathContinue,
         ]
 
     def disabled_tests(self):

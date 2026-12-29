@@ -10,6 +10,7 @@
 #include <AP_Camera/AP_Camera.h>
 #include <AP_Gripper/AP_Gripper_config.h>
 #include "AP_Mission.h"
+#include <AP_Math/crc.h>
 #include <AP_Scripting/AP_Scripting.h>
 #include <AP_ServoRelayEvents/AP_ServoRelayEvents_config.h>
 #include <AP_Terrain/AP_Terrain.h>
@@ -102,6 +103,7 @@ void AP_Mission::init()
     }
 
     _last_change_time_ms = AP_HAL::millis();
+    _change_count++;
 }
 
 /// start - resets current commands to point to the beginning of the mission
@@ -178,6 +180,8 @@ void AP_Mission::resume()
     // re-entering AUTO mode and the nav_cmd callback needs to be run
     // to setup the current target waypoint
 
+    const bool was_in_landing = _flags.in_landing_sequence;
+    const bool was_in_return = _flags.in_return_path;
     if (_flags.do_cmd_loaded && _do_cmd.index != AP_MISSION_CMD_INDEX_NONE) {
         // restart the active do command, which will also load the nav command for us
         set_current_cmd(_do_cmd.index);
@@ -185,6 +189,8 @@ void AP_Mission::resume()
         // restart the active nav command
         set_current_cmd(_nav_cmd.index);
     }
+    _flags.in_landing_sequence |= was_in_landing;
+    _flags.in_return_path |= was_in_return;
 
     // Note: if there is no active command then the mission must have been stopped just after the previous nav command completed
     //      update will take care of finding and starting the nav command
@@ -302,6 +308,7 @@ void AP_Mission::truncate(uint16_t index)
     if ((unsigned)_cmd_total > index) {
         _cmd_total.set_and_save(index);
         _last_change_time_ms = AP_HAL::millis();
+        _change_count++;
     }
 }
 
@@ -780,7 +787,7 @@ bool AP_Mission::get_item(uint16_t index, mavlink_mission_item_int_t& ret_packet
 
 struct PACKED Packed_Location_Option_Flags {
     uint8_t relative_alt : 1;           // 1 if altitude is relative to home
-    uint8_t unused1      : 1;           // unused flag (defined so that loiter_ccw uses the correct bit)
+    uint8_t type_specific_bit_2 : 1;    // each mission item type can use this for storing 1 bit of extra data (bit 1 of the byte, so that loiter_ccw uses the correct bit)
     uint8_t loiter_ccw   : 1;           // 0 if clockwise, 1 if counter clockwise
     uint8_t terrain_alt  : 1;           // this altitude is above terrain
     uint8_t origin_alt   : 1;           // this altitude is above ekf origin
@@ -879,6 +886,9 @@ bool AP_Mission::read_cmd_from_storage(uint16_t index, Mission_Command& cmd) con
         if (packed_content.location.flags.type_specific_bit_1) {
             cmd.type_specific_bits |= 1U << 1;
         }
+        if (packed_content.location.flags.type_specific_bit_2) {
+            cmd.type_specific_bits |= 1U << 2;
+        }
     } else {
         // all other options in Content are assumed to be packed:
         static_assert(sizeof(cmd.content) >= 12,
@@ -951,6 +961,7 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
         packed.location.flags.loiter_xtrack = cmd.content.location.loiter_xtrack;
         packed.location.flags.type_specific_bit_0 = (cmd.type_specific_bits & (1U<<0)) >> 0;
         packed.location.flags.type_specific_bit_1 = (cmd.type_specific_bits & (1U<<1)) >> 1;
+        packed.location.flags.type_specific_bit_2 = (cmd.type_specific_bits & (1U<<2)) >> 2;
         packed.location.alt = cmd.content.location.alt;
         packed.location.lat = cmd.content.location.lat;
         packed.location.lng = cmd.content.location.lng;
@@ -989,6 +1000,7 @@ bool AP_Mission::write_cmd_to_storage(uint16_t index, const Mission_Command& cmd
     if (index != 0) {
         // Update of home location is not a true change
         _last_change_time_ms = AP_HAL::millis();
+        _change_count++;
     }
 
     // return success
@@ -1141,11 +1153,42 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
     }
     break;
 
-    case MAV_CMD_NAV_LOITER_TIME:                       // MAV ID: 19
-        cmd.p1 = packet.param1;                         // loiter time in seconds uses all 16 bits, 8bit seconds is too small. No room for radius.
+    case MAV_CMD_NAV_LOITER_TIME: {                     // MAV ID: 19
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+        // a radius over 1m is stored with the time in p1, the radius in
+        // the high byte and the seconds in the low byte. Each is divided
+        // by 10 above 255 with bit 0 (radius) or bit 1 (time) set, and
+        // bit 2 marks the packing. Times over 2550s are refused with a radius
+        const float abs_radius = fabsf(packet.param3);
+        if (abs_radius > 1) {
+            if (packet.param1 < 0 || packet.param1 > 2550) {
+                return MAV_MISSION_INVALID_PARAM1;
+            }
+            uint8_t radius_m;
+            if (abs_radius <= 255) {
+                radius_m = abs_radius;
+            } else {
+                radius_m = MIN(255, abs_radius * 0.1);
+                cmd.type_specific_bits |= (1U << 0);
+            }
+            uint8_t time_s;
+            if (packet.param1 <= 255) {
+                time_s = packet.param1;
+            } else {
+                time_s = packet.param1 * 0.1;
+                cmd.type_specific_bits |= (1U << 1);
+            }
+            cmd.p1 = time_s | (radius_m << 8);
+            cmd.type_specific_bits |= (1U << 2);
+        } else
+#endif
+        {
+            cmd.p1 = packet.param1;                     // loiter time in seconds uses all 16 bits, 8bit seconds is too small. No room for radius.
+        }
         cmd.content.location.loiter_ccw = (packet.param3 < 0);
         cmd.content.location.loiter_xtrack = (packet.param4 > 0); // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
-        break;
+    }
+    break;
 
     case MAV_CMD_NAV_RETURN_TO_LAUNCH:                  // MAV ID: 20
         break;
@@ -1227,6 +1270,13 @@ MAV_MISSION_RESULT AP_Mission::mavlink_int_to_mission_cmd(const mavlink_mission_
         cmd.content.speed.speed_type = packet.param1;   // 0 = airspeed, 1 = ground speed
         cmd.content.speed.target_ms = packet.param2;    // target speed in m/s
         cmd.content.speed.throttle_pct = packet.param3; // throttle as a percentage from 1 ~ 100%
+#if APM_BUILD_TYPE(APM_BUILD_ArduPlane)
+        // param4 is a change to the current speed in m/s, stored in cm/s
+        if (fabsf(packet.param4) > INT16_MAX * 0.01) {
+            return MAV_MISSION_INVALID_PARAM4;
+        }
+        cmd.content.speed.delta_cms = lroundf(packet.param4 * 100);
+#endif
         break;
 
     case MAV_CMD_DO_SET_HOME:
@@ -1669,15 +1719,16 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param4 = cmd.content.location.loiter_xtrack; // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
         break;
 
-    case MAV_CMD_NAV_LOITER_TIME:                       // MAV ID: 19
-        packet.param1 = cmd.p1;                         // loiter time in seconds
+    case MAV_CMD_NAV_LOITER_TIME: {                     // MAV ID: 19
+        packet.param1 = cmd.get_loiter_time_s();        // loiter time in seconds
+        const uint16_t radius_m = cmd.get_loiter_time_radius_m();
+        packet.param3 = radius_m > 0 ? radius_m : 1;
         if (cmd.content.location.loiter_ccw) {
-            packet.param3 = -1;
-        } else {
-            packet.param3 = 1;
+            packet.param3 = -packet.param3;
         }
         packet.param4 = cmd.content.location.loiter_xtrack; // 0 to xtrack from center of waypoint, 1 to xtrack from tangent exit location
-        break;
+    }
+    break;
 
     case MAV_CMD_NAV_RETURN_TO_LAUNCH:                  // MAV ID: 20
         break;
@@ -1755,6 +1806,7 @@ bool AP_Mission::mission_cmd_to_mavlink_int(const AP_Mission::Mission_Command& c
         packet.param1 = cmd.content.speed.speed_type;   // 0 = airspeed, 1 = ground speed
         packet.param2 = cmd.content.speed.target_ms;    // speed in m/s
         packet.param3 = cmd.content.speed.throttle_pct; // throttle as a percentage from 1 ~ 100%
+        packet.param4 = cmd.content.speed.delta_cms * 0.01; // change to the current speed in m/s (plane only)
         break;
 
     case MAV_CMD_DO_SET_HOME:                           // MAV ID: 179
@@ -2530,6 +2582,7 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     // thresholds the highest one wins
     uint16_t forced_index = 0;
     uint16_t forced_threshold = 0;
+    uint16_t first_return_marker_index = 0;
 
     const uint16_t current_nav_index = get_current_nav_index();
 
@@ -2546,6 +2599,9 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
             continue;
         }
         num_legs_found++;
+        if (first_return_marker_index == 0) {
+            first_return_marker_index = i;
+        }
 
         if (tmp_cmd.p1 >= 2) {
             if (current_nav_index >= tmp_cmd.p1 && tmp_cmd.p1 >= forced_threshold) {
@@ -2579,6 +2635,22 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     }
 
     if (forced_index != 0) {
+        // if the mission has not completed and the aircraft is already on a
+        // return/landing path (either flagged or past the first return path
+        // marker, e.g. jumped over DO_RETURN_PATH_START onto a shared
+        // approach tail), keep flying from the current waypoint instead of
+        // jumping backwards or switching return legs
+        const bool already_returning = _flags.in_return_path ||
+                                       _flags.in_landing_sequence ||
+                                       (first_return_marker_index != 0 && current_nav_index > first_return_marker_index);
+        if (_flags.state != MISSION_COMPLETE && current_nav_index > 0 && already_returning) {
+            if (state() == AP_Mission::MISSION_STOPPED) {
+                resume();
+            }
+            _flags.in_return_path = true;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Return path active: continuing WP%u", current_nav_index);
+            return true;
+        }
         landing_start_index = forced_index;
     }
 
@@ -3033,6 +3105,51 @@ uint16_t AP_Mission::get_command_id(uint16_t index) const
         id = b[0];
     }
     return id;
+}
+
+/*
+  a CRC32 of the command count and the stored bytes of every command but
+  home, kept until the mission next changes
+ */
+uint32_t AP_Mission::mission_id() const
+{
+    WITH_SEMAPHORE(_rsem);
+    const uint16_t count = num_commands();
+    if (_mission_id_valid &&
+        _mission_id_change_count == _change_count &&
+        _mission_id_num_commands == count) {
+        return _mission_id;
+    }
+    uint32_t crc = crc_crc32(0, (const uint8_t *)&count, sizeof(count));
+    for (uint16_t index = 1; index < count; index++) {
+        uint8_t stored[AP_MISSION_EEPROM_COMMAND_SIZE];
+        const uint16_t pos_in_storage = 4 + (index * AP_MISSION_EEPROM_COMMAND_SIZE);
+        if (!_storage.read_block(stored, pos_in_storage, sizeof(stored))) {
+            return 0;
+        }
+        crc = crc_crc32(crc, stored, sizeof(stored));
+    }
+    _mission_id = crc;
+    _mission_id_change_count = _change_count;
+    _mission_id_num_commands = count;
+    _mission_id_valid = true;
+    return crc;
+}
+
+/*
+  the DO_JUMP tracked in a slot: jumps take the first free slot as they are
+  reached and slots are only cleared together, so the tracked ones are the
+  slots before the first free one
+ */
+bool AP_Mission::jump_times_run(uint8_t slot, uint16_t &index, int16_t &times_run) const
+{
+    if (slot >= AP_MISSION_MAX_NUM_DO_JUMP_COMMANDS ||
+        _jump_tracking[slot].index == AP_MISSION_CMD_INDEX_NONE) {
+        return false;
+    }
+    index = _jump_tracking[slot].index;
+    times_run = _jump_tracking[slot].num_times_run;
+    return true;
 }
 
 /*
