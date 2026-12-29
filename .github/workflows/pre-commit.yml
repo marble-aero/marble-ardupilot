@@ -2,7 +2,7 @@ name: pre-commit
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [Marble-4.7.0]
 
 concurrency:
   group: ci-${{github.workflow}}-${{ github.ref }}
