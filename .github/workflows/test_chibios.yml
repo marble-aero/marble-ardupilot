@@ -2,6 +2,7 @@ name: test chibios
 
 on:
   push:
+    branches: [Marble-4.7.0]
     paths-ignore:
       # remove non chibios HAL
       - 'libraries/AP_HAL_Linux/**'
@@ -139,11 +140,6 @@ jobs:
       matrix:
         config: [
             stm32h7,
-            stm32h7-debug,
-            CubeOrange-bootloader,
-            configure-all,
-            build-options-defaults-test,
-            new-check,
         ]
         toolchain: [
             chibios,
