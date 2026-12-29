@@ -6343,6 +6343,115 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.context_pop()
         self.fly_home_land_and_disarm(240)
 
+    def ReturnPathContinue(self):
+        '''test RTL on a threshold return path continues forward instead of jumping backwards'''
+        cmd_return_path_start = 188  # MAV_CMD_DO_RETURN_PATH_START
+        self.set_parameters({
+            "RTL_AUTOLAND": 4,
+        })
+        alt = 100
+        # Part 1: main mission jumps over DO_RETURN_PATH_START onto a shared
+        # approach tail via DO_JUMP_TAG. An RTL on that tail must continue
+        # forward instead of jumping backwards to Return 1 start.
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),         # 1
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 300, 0, alt),     # 2
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 3
+            self.create_MISSION_ITEM_INT(
+                cmd_return_path_start,
+                p1=2,
+            ),                                                        # 4
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 600, 600, alt),   # 5 (Return 1 start)
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 6
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_JUMP_TAG,
+                p1=99,
+            ),                                                        # 7
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 500, alt),     # 8 (shared approach 1)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, -400, 500, alt),  # 9 (shared approach 2)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, -400, 0, alt),    # 10 (shared approach 3)
+        ])
+
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+
+        self.wait_current_waypoint(9, timeout=240)
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_cmd_do_set_mode('RTL')
+        self.wait_statustext("Return path active: continuing WP9", timeout=30, check_context=True)
+        self.wait_mode('AUTO', timeout=30)
+        self.assert_current_waypoint(9)
+        self.context_pop()
+
+        # Part 2: from the main mission, first RTL enters Return 1 (WP 6);
+        # once on WP 7 (past Return 2's threshold WP 3), a second RTL must
+        # keep flying WP 7 rather than restarting Return 1 or switching to Return 2.
+        self.change_mode('GUIDED')
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 30),         # 1
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 300, 0, alt),     # 2
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 900, 0, alt),     # 3
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 4
+            self.create_MISSION_ITEM_INT(
+                cmd_return_path_start,
+                p1=2,
+            ),                                                        # 5 (Return 1 marker)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 500, 500, alt),   # 6 (Return 1 start)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 800, alt),     # 7 (Return 1 second WP)
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_DO_JUMP_TAG,
+                p1=99,
+                p2=1,
+            ),                                                        # 8
+            self.create_MISSION_ITEM_INT(
+                cmd_return_path_start,
+                p1=3,
+            ),                                                        # 9 (Return 2 marker)
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 500, -500, alt),  # 10 (Return 2 start)
+            self.create_MISSION_ITEM_INT(
+                mavutil.mavlink.MAV_CMD_JUMP_TAG,
+                p1=99,
+            ),                                                        # 11
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 0, alt),       # 12 (shared approach)
+        ])
+
+        self.set_current_waypoint(2)
+        self.change_mode('AUTO')
+        self.wait_current_waypoint(2, timeout=30)
+
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_cmd_do_set_mode('RTL')
+        self.wait_statustext("Return path started: WP6 (forced, threshold WP2)", timeout=30, check_context=True)
+        self.wait_mode('AUTO', timeout=30)
+        self.assert_current_waypoint(6)
+        self.context_pop()
+
+        self.wait_current_waypoint(7, timeout=180)
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_cmd_do_set_mode('RTL')
+        self.wait_statustext("Return path active: continuing WP7", timeout=30, check_context=True)
+        self.wait_mode('AUTO', timeout=30)
+        self.assert_current_waypoint(7)
+        self.context_pop()
+
+        self.fly_home_land_and_disarm(240)
+
     def MidAirDisarmDisallowed(self):
         '''Ensure mid-air disarm is not possible'''
         self.takeoff(50)
@@ -8833,6 +8942,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.MissionId,
             self.JumpCounts,
             self.DO_CHANGE_SPEED_delta,
+            self.ReturnPathContinue,
         ]
 
     def disabled_tests(self):
