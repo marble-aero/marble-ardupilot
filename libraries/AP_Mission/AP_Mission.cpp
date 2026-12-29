@@ -180,6 +180,8 @@ void AP_Mission::resume()
     // re-entering AUTO mode and the nav_cmd callback needs to be run
     // to setup the current target waypoint
 
+    const bool was_in_landing = _flags.in_landing_sequence;
+    const bool was_in_return = _flags.in_return_path;
     if (_flags.do_cmd_loaded && _do_cmd.index != AP_MISSION_CMD_INDEX_NONE) {
         // restart the active do command, which will also load the nav command for us
         set_current_cmd(_do_cmd.index);
@@ -187,6 +189,8 @@ void AP_Mission::resume()
         // restart the active nav command
         set_current_cmd(_nav_cmd.index);
     }
+    _flags.in_landing_sequence |= was_in_landing;
+    _flags.in_return_path |= was_in_return;
 
     // Note: if there is no active command then the mission must have been stopped just after the previous nav command completed
     //      update will take care of finding and starting the nav command
@@ -2578,6 +2582,7 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     // thresholds the highest one wins
     uint16_t forced_index = 0;
     uint16_t forced_threshold = 0;
+    uint16_t first_return_marker_index = 0;
 
     const uint16_t current_nav_index = get_current_nav_index();
 
@@ -2594,6 +2599,9 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
             continue;
         }
         num_legs_found++;
+        if (first_return_marker_index == 0) {
+            first_return_marker_index = i;
+        }
 
         if (tmp_cmd.p1 >= 2) {
             if (current_nav_index >= tmp_cmd.p1 && tmp_cmd.p1 >= forced_threshold) {
@@ -2627,6 +2635,22 @@ bool AP_Mission::jump_to_closest_mission_leg(const Location &current_loc)
     }
 
     if (forced_index != 0) {
+        // if the mission has not completed and the aircraft is already on a
+        // return/landing path (either flagged or past the first return path
+        // marker, e.g. jumped over DO_RETURN_PATH_START onto a shared
+        // approach tail), keep flying from the current waypoint instead of
+        // jumping backwards or switching return legs
+        const bool already_returning = _flags.in_return_path ||
+                                       _flags.in_landing_sequence ||
+                                       (first_return_marker_index != 0 && current_nav_index > first_return_marker_index);
+        if (_flags.state != MISSION_COMPLETE && current_nav_index > 0 && already_returning) {
+            if (state() == AP_Mission::MISSION_STOPPED) {
+                resume();
+            }
+            _flags.in_return_path = true;
+            GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Return path active: continuing WP%u", current_nav_index);
+            return true;
+        }
         landing_start_index = forced_index;
     }
 
