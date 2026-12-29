@@ -92,6 +92,7 @@ public:
         uint8_t speed_type;     // 0=airspeed, 1=ground speed
         float target_ms;        // target speed in m/s, -1 means no change
         float throttle_pct;     // throttle as a percentage (i.e. 1 ~ 100), 0 means no change
+        int16_t delta_cms;      // Plane: change to the current speed in cm/s, used when target_ms is -1
     };
 
     // set relay command structure
@@ -437,6 +438,35 @@ public:
         }
 
         /*
+          return the loiter time in seconds for a LOITER_TIME command
+          this has special handling for a radius packed into cmd.p1
+         */
+        uint16_t get_loiter_time_s(void) const {
+            if (!(type_specific_bits & (1U<<2))) {
+                return p1;
+            }
+            uint16_t seconds = LOWBYTE(p1);
+            if (type_specific_bits & (1U<<1)) {
+                seconds *= 10;
+            }
+            return seconds;
+        }
+
+        /*
+          return the radius in metres for a LOITER_TIME command, 0 to use WP_LOITER_RAD
+         */
+        uint16_t get_loiter_time_radius_m(void) const {
+            if (!(type_specific_bits & (1U<<2))) {
+                return 0;
+            }
+            uint16_t radius = HIGHBYTE(p1);
+            if (type_specific_bits & (1U<<0)) {
+                radius *= 10;
+            }
+            return radius;
+        }
+
+        /*
           return the arc angle in radians for an ARC_WAYPOINT command
           this has special handling for arc waypoints using cmd.p1 and loiter_ccw
          */
@@ -665,6 +695,16 @@ public:
     {
         return _last_change_time_ms;
     }
+
+    // a CRC32 of the stored mission, home left out as it moves on arming, so
+    // a ground station can tell whether the mission it read is still the one
+    // held without reading it back. Worked out again only after a change
+    uint32_t mission_id(void) const;
+
+    // MarblePlane: the DO_JUMPs reached so far, one per slot from 0, each by
+    // its index in the mission and the number of times it has been run, so a
+    // ground station can tell how many loops are left. False past the last
+    bool jump_times_run(uint8_t slot, uint16_t &index, int16_t &times_run) const;
 
     // find the nearest landing sequence starting point (DO_LAND_START) and
     // return its index.  Returns 0 if no appropriate DO_LAND_START point can
@@ -929,6 +969,14 @@ private:
     // last time that mission changed
     uint32_t _last_change_time_ms;
     uint32_t _last_change_time_prev_ms;
+
+    // counts every change, as two can land in the same millisecond
+    uint32_t _change_count;
+    // mission_id() as of _mission_id_change_count changes and that many commands
+    mutable uint32_t _mission_id;
+    mutable uint32_t _mission_id_change_count;
+    mutable uint16_t _mission_id_num_commands;
+    mutable bool _mission_id_valid;
 
     // maximum number of commands that will fit in storage
     uint16_t _commands_max;

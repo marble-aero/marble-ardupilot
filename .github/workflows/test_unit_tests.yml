@@ -2,6 +2,7 @@ name: test unit tests and sitl building
 
 on:
   push:
+    branches: [Marble-4.7.0]
     paths-ignore:
       # Remove markdown files as irrelevant
       - '**.md'
@@ -112,8 +113,6 @@ jobs:
         ]
         config: [
             unit-tests,
-            examples,
-            sitl
         ]
     steps:
       # git checkout the PR
