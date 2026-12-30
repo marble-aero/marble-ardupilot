@@ -108,9 +108,7 @@ local MAV_SEVERITY = { CRITICAL = 2, WARNING = 4, INFO = 6 }
 assert(param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 16), "GT: could not add param table")
 
 local function bind_param(name)
-  local p = Parameter()
-  assert(p:init(name), string.format("GT: could not find %s", name))
-  return p
+  return Parameter(name)
 end
 
 local function bind_add_param(name, idx, default_value)
@@ -159,9 +157,8 @@ local GT_PWM_MAX = bind_add_param("PWM_MAX", 6, 1850)
 --[[
   // @Param: GT_SLEW
   // @DisplayName: PWM slew rate
-  // @Description: Fastest PWM change of the RPM loop and of the cruise motor max ramp. The transition test's timed ramps are not limited by it, and stopping a test always ramps down at 50% of the PWM range per second
+  // @Description: Fastest PWM change in PWM per second of the RPM loop and of the cruise motor max ramp. The transition test's timed ramps are not limited by it, and stopping a test always ramps down at 50% of the PWM range per second
   // @Range: 5 500
-  // @Units: PWM/s
   // @User: Standard
 --]]
 local GT_SLEW = bind_add_param("SLEW", 7, 50)
@@ -220,6 +217,10 @@ local RCMAP_THROTTLE = bind_param("RCMAP_THROTTLE")
 local BATT_LOW_VOLT = bind_param("BATT_LOW_VOLT")
 
 local switch = rc:find_channel_for_option(AUX_SCRIPTING1)
+if switch == nil then
+  gcs:send_text(MAV_SEVERITY.CRITICAL, "GT: set an RCx_OPTION to 300 (Scripting1) for the run switch")
+  return
+end
 
 -- RC channel number of the switch, only to report its PWM
 local switch_rc = nil
@@ -392,6 +393,7 @@ local STATE = {
 }
 
 local state = STATE.IDLE
+---@type any
 local run = nil
 local switch_was_high = true
 local idle = { armed = false, test = nil, switch_pos = nil }
@@ -470,7 +472,7 @@ local function stale_telem_reason(chans)
   return nil
 end
 
-local function start_blocked_reason(test, chans)
+local function start_blocked_reason(chans)
   local reason = hard_stop_reason()
   if reason then
     return reason
@@ -508,7 +510,7 @@ local function start(test)
     cruise = { chans = { cruise_chan }, pwm = PWM_OFF, mode = "off", target_rpm = nil, cmd_ms = 0 }
     tested[#tested + 1] = cruise_chan
   end
-  reason = start_blocked_reason(test, tested)
+  reason = start_blocked_reason(tested)
   if reason then
     send(MAV_SEVERITY.WARNING, "cannot start, %s", reason)
     return
@@ -1067,11 +1069,6 @@ local function protected_update()
   end
   switch_was_high = true
   return protected_update, 1000
-end
-
-if switch == nil then
-  gcs:send_text(MAV_SEVERITY.CRITICAL, "GT: set an RCx_OPTION to 300 (Scripting1) for the run switch")
-  return
 end
 
 send(MAV_SEVERITY.INFO, "ground test loaded, run switch RC%d", switch_rc or 0)
