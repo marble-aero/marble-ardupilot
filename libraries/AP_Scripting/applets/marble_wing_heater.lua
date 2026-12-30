@@ -32,9 +32,7 @@ assert(param:add_table(PARAM_TABLE_KEY, PARAM_TABLE_PREFIX, 5), "WHT: could not 
 
 local function bind_add_param(name, idx, default_value)
   assert(param:add_param(PARAM_TABLE_KEY, idx, name, default_value), string.format("WHT: could not add %s", name))
-  local p = Parameter()
-  assert(p:init(PARAM_TABLE_PREFIX .. name), string.format("WHT: could not find %s", name))
-  return p
+  return Parameter(PARAM_TABLE_PREFIX .. name)
 end
 
 --[[
